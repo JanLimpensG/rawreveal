@@ -1,0 +1,23 @@
+{
+  "providers": [
+    {
+      "name": "ollama",
+      "type": "openai",
+      "baseUrl": "http://localhost:11434/v1"
+    }
+  ],
+  "models": [
+    {
+      "id": "qwen3.5-32k",
+      "provider": "ollama",
+      "maxPromptTokens": 28000,
+      "maxOutputTokens": 4096
+    },
+    {
+      "id": "qwen2.5-coder-32k",
+      "provider": "ollama",
+      "maxPromptTokens": 28000,
+      "maxOutputTokens": 4096
+    }
+  ]
+}
