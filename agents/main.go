@@ -28,23 +28,36 @@ type config struct {
 	cliPath   string
 	baseURL   string
 	model     string
+	devModel  string
 	timeout   time.Duration
 	maxRounds int
 	promptTok int
 	outputTok int
+	resume    string
+	photo     bool
 }
 
 type role struct {
 	name       string
 	allowShell bool
 	allowWrite bool
+	coder      bool
 }
 
 var (
-	planner   = role{name: "planner"}
-	developer = role{name: "developer", allowShell: true, allowWrite: true}
-	reviewer  = role{name: "reviewer", allowShell: true}
+	planner      = role{name: "planner"}
+	developer    = role{name: "developer", allowShell: true, allowWrite: true, coder: true}
+	reviewer     = role{name: "reviewer", allowShell: true}
+	photographer = role{name: "photographer"}
 )
+
+// modelFor returns the Ollama model for a role: coder roles use -dev-model.
+func (c config) modelFor(r role) string {
+	if r.coder {
+		return c.devModel
+	}
+	return c.model
+}
 
 func main() {
 	if err := run(os.Args[1:], os.Stdin, os.Stdout); err != nil {
@@ -59,13 +72,16 @@ func run(args []string, stdin io.Reader, stdout io.Writer) error {
 	fs.StringVar(&cfg.repo, "repo", "..", "repository root the agents work in")
 	fs.StringVar(&cfg.cliPath, "cli", "", "path to the Copilot CLI native binary (default: $COPILOT_CLI_PATH or the npm install)")
 	fs.StringVar(&cfg.baseURL, "base-url", envOr("OLLAMA_BASE_URL", "http://localhost:11434/v1"), "Ollama OpenAI-compatible endpoint")
-	fs.StringVar(&cfg.model, "model", envOr("OLLAMA_MODEL", "qwen3.5-32k"), "Ollama model name (see setup-ollama.ps1)")
+	fs.StringVar(&cfg.model, "model", envOr("OLLAMA_MODEL", "qwen3.5-32k"), "Ollama model for planner, reviewer and photographer (see setup-ollama.ps1)")
+	fs.StringVar(&cfg.devModel, "dev-model", envOr("OLLAMA_DEV_MODEL", "qwen3.5-32k"), "Ollama model for the developer agent (qwen2.5-coder-32k cannot execute tool calls through Ollama)")
+	fs.BoolVar(&cfg.photo, "photo", false, "pipeline: run the photographer first and feed its spec to the planner")
 	fs.DurationVar(&cfg.timeout, "timeout", 30*time.Minute, "timeout per agent stage")
 	fs.IntVar(&cfg.maxRounds, "rounds", 2, "maximum develop/review rounds in pipeline")
+	fs.StringVar(&cfg.resume, "resume", "", "session ID to resume (plan|dev|review only); the task text is sent as the follow-up message")
 	fs.IntVar(&cfg.promptTok, "max-prompt-tokens", 28000, "prompt token budget; must fit the Ollama context window")
 	fs.IntVar(&cfg.outputTok, "max-output-tokens", 4096, "output token budget")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: agents [flags] <plan|dev|review|pipeline> <task text | ->")
+		fmt.Fprintln(fs.Output(), "usage: agents [flags] <plan|dev|review|photo|pipeline> <task text | ->")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -115,7 +131,12 @@ func run(args []string, stdin io.Reader, stdout io.Writer) error {
 		_, err = runStage(ctx, client, cfg, developer, task, stdout)
 	case "review":
 		_, err = runStage(ctx, client, cfg, reviewer, "Review the current uncommitted changes. Context: "+task, stdout)
+	case "photo":
+		_, err = runStage(ctx, client, cfg, photographer, task, stdout)
 	case "pipeline":
+		if cfg.resume != "" {
+			return errors.New("-resume is not supported with pipeline; resume a single stage instead")
+		}
 		err = pipeline(ctx, client, cfg, task, stdout)
 	default:
 		return fmt.Errorf("unknown command %q", command)
@@ -124,7 +145,17 @@ func run(args []string, stdin io.Reader, stdout io.Writer) error {
 }
 
 func pipeline(ctx context.Context, client *copilot.Client, cfg config, task string, out io.Writer) error {
-	plan, err := runStage(ctx, client, cfg, planner, "Plan this task:\n"+task, out)
+	planPrompt := "Plan this task:\n" + task
+	if cfg.photo {
+		spec, err := runStage(ctx, client, cfg, photographer,
+			"Specify the photographic behaviour for this task (use your 'specifying an edit' format):\n"+task, out)
+		if err != nil {
+			return err
+		}
+		task += "\n\nPhotographic spec (from the photography expert; the implementation must satisfy it):\n" + spec
+		planPrompt = "Plan this task:\n" + task
+	}
+	plan, err := runStage(ctx, client, cfg, planner, planPrompt, out)
 	if err != nil {
 		return err
 	}
@@ -151,37 +182,12 @@ func pipeline(ctx context.Context, client *copilot.Client, cfg config, task stri
 func runStage(ctx context.Context, client *copilot.Client, cfg config, r role, prompt string, out io.Writer) (string, error) {
 	fmt.Fprintf(out, "\n=== %s ===\n", r.name)
 
-	session, err := client.CreateSession(ctx, &copilot.CreateSessionOptions{
-		Model:            providerName + "/" + cfg.model,
-		WorkingDirectory: cfg.repo,
-		GitHub: copilot.SessionGitHubOptions{
-			Capi: &copilot.CapiSessionOptions{Enabled: copilot.Bool(false)},
-		},
-		Inference: copilot.SessionInferenceOptions{
-			Providers: []copilot.NamedProviderConfig{{
-				Name:          providerName,
-				Type:          "openai",
-				BaseURL:       cfg.baseURL,
-				ModelProvider: "ollama",
-			}},
-			Models: []copilot.ProviderModelConfig{{
-				ID:              cfg.model,
-				Provider:        providerName,
-				MaxPromptTokens: cfg.promptTok,
-				MaxOutputTokens: cfg.outputTok,
-			}},
-		},
-		Agents: copilot.SessionAgentOptions{
-			Directories: []string{filepath.Join(cfg.repo, ".github", "agents")},
-			Selected:    r.name,
-		},
-		Permissions: copilot.SessionPermissionOptions{OnRequest: r.permissions},
-	})
+	session, err := openSession(ctx, client, cfg, r)
 	if err != nil {
-		return "", fmt.Errorf("%s: create session: %w", r.name, err)
+		return "", fmt.Errorf("%s: open session: %w", r.name, err)
 	}
 	defer session.Disconnect()
-
+	fmt.Fprintf(out, "  session: %s (resume with -resume %s)\n", session.SessionID, session.SessionID)
 	session.On(func(event copilot.SessionEvent) {
 		if d, ok := event.Data.(*copilot.ToolExecutionStartData); ok {
 			fmt.Fprintf(out, "  [tool] %s\n", d.ToolName)
@@ -202,6 +208,54 @@ func runStage(ctx context.Context, client *copilot.Client, cfg config, r role, p
 	}
 	fmt.Fprintln(out, text)
 	return text, nil
+}
+
+// openSession creates a session, or resumes cfg.resume when set. Provider
+// settings are not persisted with a session, so they are re-supplied on resume.
+func openSession(ctx context.Context, client *copilot.Client, cfg config, r role) (*copilot.Session, error) {
+	model := providerName + "/" + cfg.modelFor(r)
+	github := copilot.SessionGitHubOptions{
+		Capi:             &copilot.CapiSessionOptions{Enabled: copilot.Bool(false)},
+		TelemetryEnabled: copilot.Bool(false),
+	}
+	inference := copilot.SessionInferenceOptions{
+		Providers: []copilot.NamedProviderConfig{{
+			Name:          providerName,
+			Type:          "openai",
+			BaseURL:       cfg.baseURL,
+			ModelProvider: "ollama",
+		}},
+		Models: []copilot.ProviderModelConfig{{
+			ID:              cfg.modelFor(r),
+			Provider:        providerName,
+			MaxPromptTokens: cfg.promptTok,
+			MaxOutputTokens: cfg.outputTok,
+		}},
+	}
+	agents := copilot.SessionAgentOptions{
+		Directories: []string{filepath.Join(cfg.repo, ".github", "agents")},
+		Selected:    r.name,
+	}
+	permissions := copilot.SessionPermissionOptions{OnRequest: r.permissions}
+
+	if cfg.resume != "" {
+		return client.ResumeSession(ctx, cfg.resume, &copilot.ResumeSessionOptions{
+			Model:            model,
+			WorkingDirectory: cfg.repo,
+			GitHub:           github,
+			Inference:        inference,
+			Agents:           agents,
+			Permissions:      permissions,
+		})
+	}
+	return client.CreateSession(ctx, &copilot.CreateSessionOptions{
+		Model:            model,
+		WorkingDirectory: cfg.repo,
+		GitHub:           github,
+		Inference:        inference,
+		Agents:           agents,
+		Permissions:      permissions,
+	})
 }
 
 // permissions enforces the role's capabilities on top of the agent's tool list.

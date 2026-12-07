@@ -90,12 +90,44 @@ func EncodeJPEGBase64(img image.Image, quality int) (string, error) {
 }
 
 func ApplySettings(img *LinearImage, settings ProcessingSettings) {
+	if settings.Invert {
+		InvertImage(img)
+	}
+
 	if settings.Exposure != 0 {
 		ApplyExposure(img, settings.Exposure)
 	}
 
-	if settings.Invert {
-		InvertImage(img)
+	// WhiteBalance scalar adjustment (multiply all channels)
+	wbFactor := 1.0 + float64(settings.WhiteBalance)/500.0 // Scale: 0 = no change, positive = brighter
+	for i := range img.R {
+		val := float64(img.R[i]) * wbFactor
+		clampedR := math.Max(0.0, math.Min(1.0, val))
+		img.R[i] = float32(clampedR)
+
+		val = float64(img.G[i]) * wbFactor
+		clampedG := math.Max(0.0, math.Min(1.0, val))
+		img.G[i] = float32(clampedG)
+
+		val = float64(img.B[i]) * wbFactor
+		clampedB := math.Max(0.0, math.Min(1.0, val))
+		img.B[i] = float32(clampedB)
+	}
+
+	// Tint scalar adjustment (green shift)
+	tintAdjust := settings.Tint / 100.0 // Positive = more magenta, negative = more green
+	if tintAdjust != 0.0 {
+		for i := range img.R {
+			deltaRFloat := math.Min(0.0, math.Max(-0.5, float64(tintAdjust)*0.1))
+			deltaGFloat := -deltaRFloat * 0.8
+			clampedR := math.Max(0.0, math.Min(1.0, float64(img.R[i])+deltaRFloat))
+			clampedG := math.Max(0.0, math.Min(1.0, float64(img.G[i])+deltaGFloat))
+			deltaBFloat := deltaRFloat * 0.85
+			clampedB := math.Max(0.0, math.Min(1.0, float64(img.B[i])+deltaBFloat))
+			img.R[i] = float32(clampedR)
+			img.G[i] = float32(clampedG)
+			img.B[i] = float32(clampedB)
+		}
 	}
 
 }

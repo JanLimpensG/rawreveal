@@ -60,7 +60,9 @@ function App() {
     setInvert(nextInvert);
     UpdateImageSettings({
       invert: nextInvert,
-      exposure: 0
+      exposure: exposure,
+      whiteBalance: whiteBalance,
+      tint: tint
     }).then((data: any) => {
       setBase64Image(data.image);
       setHistogramData(data.histogram || null);
@@ -69,6 +71,22 @@ function App() {
       setError(err.message);
     });
   }
+
+  // Handle slider changes - update image processing settings
+  const handleSliderChange = (_setting: 'exposure' | 'whiteBalance' | 'tint', value: number) => {
+    UpdateImageSettings({
+      exposure: value,
+      whiteBalance: value,
+      tint: value,
+      invert
+    }).then((data: any) => {
+      setBase64Image(data.image);
+      setHistogramData(data.histogram || null);
+    }).catch((err) => {
+      console.error('Error updating image settings:', err);
+      setError(err.message);
+    });
+  };
 
   return (
     <div className="grid grid-cols-2 min-h-screen gap-6">
@@ -90,7 +108,7 @@ function App() {
                 <img
                   src={`data:image/jpeg;base64,${base64Image}`}
                   alt="Original"
-                  className={`max-w-full max-h-96 object-contain}`}
+                  className={`max-w-full max-h-96 object-contain`}
                 />
               )}
               {!base64Image && !loading && !error && (
@@ -171,7 +189,11 @@ function App() {
                 min={-100}
                 max={100}
                 value={exposure}
-                onChange={(e) => setExposure(Number(e.target.value))}
+                onChange={(e) => {
+                  const newExposure = Number(e.target.value);
+                  setExposure(newExposure);
+                  handleSliderChange('exposure', newExposure);
+                }}
                 className="w-full"
               />
             </div>
@@ -185,7 +207,11 @@ function App() {
                 min={-100}
                 max={100}
                 value={whiteBalance}
-                onChange={(e) => setWhiteBalance(Number(e.target.value))}
+                onChange={(e) => {
+                  const newWhiteBalance = Number(e.target.value);
+                  setWhiteBalance(newWhiteBalance);
+                  handleSliderChange('whiteBalance', newWhiteBalance);
+                }}
                 className="w-full"
               />
             </div>
@@ -199,7 +225,11 @@ function App() {
                 min={-100}
                 max={100}
                 value={tint}
-                onChange={(e) => setTint(Number(e.target.value))}
+                onChange={(e) => {
+                  const newTint = Number(e.target.value);
+                  setTint(newTint);
+                  handleSliderChange('tint', newTint);
+                }}
                 className="w-full"
               />
             </div>

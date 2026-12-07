@@ -47,15 +47,20 @@ func (d *Document) Render() (image.Image, error) {
 }
 
 func (d *Document) RenderBase64() (*RenderResult, error) {
-	img, err := d.Render()
+	if d.OriginalImage == nil {
+		return nil, errors.New("no original image loaded")
+	}
+
+	working := d.OriginalImage.Clone()
+	ApplySettings(working, d.Settings)
+
+	srgbImg := ConvertToSRGBImage(working)
+	base64Image, err := EncodeJPEGBase64(srgbImg, 90)
 	if err != nil {
 		return nil, err
 	}
-	base64Image, err := EncodeJPEGBase64(img, 90)
-	if err != nil {
-		return nil, err
-	}
-	hist := CalculateHistogram(d.OriginalImage)
+
+	hist := CalculateHistogram(working)
 	result := &RenderResult{
 		Image:     base64Image,
 		Histogram: hist,

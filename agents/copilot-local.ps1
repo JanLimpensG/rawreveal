@@ -1,7 +1,8 @@
-# Starts the Copilot CLI with one RawReveal agent on the local Ollama model.
-# Usage: .\agents\copilot-local.ps1 planner|developer|reviewer [-Model qwen3.5-32k] [-Prompt "..."]
+# Starts the Copilot CLI with one RawReveal agent on a local Ollama model.
+# Usage: .\agents\copilot-local.ps1 planner|developer|reviewer|photographer [-Model <name>] [-Prompt "..."]
+# Default model: qwen3.5-32k. Override per run with -Model (e.g. a different developer model).
 param(
-    [Parameter(Mandatory)][ValidateSet("planner", "developer", "reviewer")][string]$Agent,
+    [Parameter(Mandatory)][ValidateSet("planner", "developer", "reviewer", "photographer")][string]$Agent,
     [string]$Model = "qwen3.5-32k",
     [string]$Prompt
 )
