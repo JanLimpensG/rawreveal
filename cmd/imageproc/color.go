@@ -89,6 +89,71 @@ func EncodeJPEGBase64(img image.Image, quality int) (string, error) {
 	return base64.StdEncoding.EncodeToString(buf.Bytes()), nil
 }
 
+// computeChannelAverages calculates the mean color value for each channel across the image.
+func computeChannelAverages(img *LinearImage) (float64, float64, float64) {
+	size := int(len(img.R))
+
+	if size == 0 {
+		return 0.5, 0.5, 0.5
+	}
+
+	var sumR, sumG, sumB float64
+
+	// Simple approach: iterate through all pixels (no sampling for simplicity)
+	for i := 0; i < size; i++ {
+		sumR += float64(img.R[i])
+		sumG += float64(img.G[i])
+		sumB += float64(img.B[i])
+	}
+
+	return sumR / float64(size), sumG / float64(size), sumB / float64(size)
+}
+
+// ApplyGrayWorldWhiteBalance applies grayworld white balance adjustment to the image.
+// The grayworld assumption: average scene colors across R/G/B channels are approximately equal (neutral).
+// We compute channel averages and scale each channel to restore neutral tones.
+func ApplyGrayWorldWhiteBalance(img *LinearImage, wbValue float32) *LinearImage {
+	if wbValue == 0.0 {
+		return img // No white balance adjustment needed
+	}
+
+	// Compute channel averages using simple iteration through all pixels
+	rAvg, gAvg, bAvg := computeChannelAverages(img)
+
+	// Grayworld algorithm: neutralize by scaling each channel based on deviation from gray
+	// Assumes average scene RGB values should be approximately equal (neutral gray)
+	avg := (rAvg + gAvg + bAvg) / 3.0
+
+	var rScale, gScale, bScale float64
+
+	if math.Abs(rAvg-avg) > 1e-12 {
+		rScale = avg / rAvg
+	} else {
+		rScale = 1.0
+	}
+
+	if math.Abs(gAvg-avg) > 1e-12 {
+		gScale = avg / gAvg
+	} else {
+		gScale = 1.0
+	}
+
+	if math.Abs(bAvg-avg) > 1e-12 {
+		bScale = avg / bAvg
+	} else {
+		bScale = 1.0
+	}
+
+	// Apply per-channel scaling to preserve color balance for neutral tones
+	for i := range img.R {
+		img.R[i] = float32(math.Min(1.0, math.Max(0.0, float64(img.R[i])*rScale)))
+		img.G[i] = float32(math.Min(1.0, math.Max(0.0, float64(img.G[i])*gScale)))
+		img.B[i] = float32(math.Min(1.0, math.Max(0.0, float64(img.B[i])*bScale)))
+	}
+
+	return img
+}
+
 func ApplySettings(img *LinearImage, settings ProcessingSettings) {
 	if settings.Invert {
 		InvertImage(img)
@@ -98,21 +163,8 @@ func ApplySettings(img *LinearImage, settings ProcessingSettings) {
 		ApplyExposure(img, settings.Exposure)
 	}
 
-	// WhiteBalance scalar adjustment (multiply all channels)
-	wbFactor := 1.0 + float64(settings.WhiteBalance)/500.0 // Scale: 0 = no change, positive = brighter
-	for i := range img.R {
-		val := float64(img.R[i]) * wbFactor
-		clampedR := math.Max(0.0, math.Min(1.0, val))
-		img.R[i] = float32(clampedR)
-
-		val = float64(img.G[i]) * wbFactor
-		clampedG := math.Max(0.0, math.Min(1.0, val))
-		img.G[i] = float32(clampedG)
-
-		val = float64(img.B[i]) * wbFactor
-		clampedB := math.Max(0.0, math.Min(1.0, val))
-		img.B[i] = float32(clampedB)
-	}
+	// Apply white balance using grayworld algorithm
+	ApplyGrayWorldWhiteBalance(img, settings.WhiteBalance)
 
 	// Tint scalar adjustment (green shift)
 	tintAdjust := settings.Tint / 100.0 // Positive = more magenta, negative = more green
